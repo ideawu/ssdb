@@ -431,6 +431,22 @@ int BackendSync::Client::sync(BinlogQueue *logs){
 				link->send(log.repr(), val);
 			}
 			break;
+		case BinlogCommand::HSIZE:
+		case BinlogCommand::ZSIZE:
+		case BinlogCommand::QSIZE:
+			// a repaired size counter: send the value, or nothing when the
+			// counter was removed
+			ret = backend->ssdb->raw_get(log.key(), &val);
+			if(ret == -1){
+				log_error("fd: %d, raw_get error!", link->fd());
+			}else if(ret == 0){
+				log_trace("fd: %d, %s", link->fd(), log.dumps().c_str());
+				link->send(log.repr());
+			}else{
+				log_trace("fd: %d, %s", link->fd(), log.dumps().c_str());
+				link->send(log.repr(), val);
+			}
+			break;
 		case BinlogCommand::QSET:
 		case BinlogCommand::QPUSH_BACK:
 		case BinlogCommand::QPUSH_FRONT:

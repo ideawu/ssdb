@@ -67,9 +67,10 @@ void SSDBServer::reg_procs(NetworkServer *net){
 	REG_PROC(multi_hdel, "wt");
 	REG_PROC(hfix, "wt");
 
-	// because zrank may be extremly slow, execute in a seperate thread
-	REG_PROC(zrank, "rt");
-	REG_PROC(zrrank, "rt");
+	// because zrank may be extremly slow, execute in a seperate pool, so
+	// that it cannot starve the regular readers
+	REG_PROC(zrank, "rs");
+	REG_PROC(zrrank, "rs");
 	REG_PROC(zrange, "rt");
 	REG_PROC(zrrange, "rt");
 	REG_PROC(redis_zrange, "rt");
@@ -218,6 +219,11 @@ SSDBServer::~SSDBServer(){
 }
 
 int SSDBServer::slaveof(const std::string &id, const std::string &host, int port, const std::string &auth, uint64_t last_seq, const std::string &last_key, bool is_mirror, int recv_timeout){
+	// A slave is identified by its id. Re-issuing `slaveof` with the same id
+	// must replace the previous one, otherwise every call would leave another
+	// replication thread and connection behind.
+	this->remove_slave(id);
+
 	Slave *slave = new Slave(ssdb, meta, host.c_str(), port, is_mirror);
 	if(!id.empty()){
 		slave->set_id(id);
@@ -230,6 +236,32 @@ int SSDBServer::slaveof(const std::string &id, const std::string &host, int port
 	slave->auth = auth;
 	slave->start();
 	slaves.push_back(slave);
+	return 0;
+}
+
+int SSDBServer::remove_slave(const std::string &id){
+	std::vector<Slave *>::iterator it;
+	for(it = slaves.begin(); it != slaves.end(); ){
+		Slave *slave = *it;
+		if(slave->id() == id){
+			slave->stop();
+			delete slave;
+			it = slaves.erase(it);
+		}else{
+			it ++;
+		}
+	}
+	return 0;
+}
+
+int SSDBServer::remove_all_slaves(){
+	std::vector<Slave *>::iterator it;
+	for(it = slaves.begin(); it != slaves.end(); it++){
+		Slave *slave = *it;
+		slave->stop();
+		delete slave;
+	}
+	slaves.clear();
 	return 0;
 }
 

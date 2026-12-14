@@ -323,7 +323,13 @@ const std::vector<Bytes>* Link::recv(){
 		size --;
 		parsed ++;
 	}
-	
+
+	if(size == 0){
+		// nothing but line breaks: wait for more data
+		this->recv_data.clear();
+		return &this->recv_data;
+	}
+
 	// Redis protocol supports
 	if(head[0] == '*'){
 		if(redis == NULL){
@@ -369,11 +375,18 @@ const std::vector<Bytes>* Link::recv(){
 			//log_warn("bad format");
 			return NULL;
 		}
+		if(body_len > Link::MAX_PACKET_SIZE){
+			// the client announced more than a single packet may hold
+			return NULL;
+		}
 		//log_debug("size: %d, head_len: %d, body_len: %d", size, head_len, body_len);
-		size -= head_len + body_len;
-		if(size < 0){
+		// the arithmetic is done in 64 bit: head_len + body_len can exceed
+		// the range of an int
+		int64_t left = (int64_t)size - head_len - body_len;
+		if(left < 0){
 			break;
 		}
+		size = (int)left;
 
 		this->recv_data.push_back(Bytes(body, body_len));
 

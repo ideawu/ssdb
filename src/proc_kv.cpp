@@ -273,7 +273,7 @@ static int _incr(SSDB *ssdb, const Request &req, Response *resp, int dir){
 	if(req.size() > 2){
 		by = req[2].Int64();
 	}
-	int64_t new_val;
+	int64_t new_val = 0;
 	int ret = ssdb->incr(req[1], dir * by, &new_val);
 	if(ret == 0){
 		resp->reply_status(-1, "value is not an integer or out of range");

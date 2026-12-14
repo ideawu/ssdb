@@ -322,13 +322,14 @@ int proc_zscan(NetworkServer *net, Link *link, const Request &req, Response *res
 	SSDBServer *serv = (SSDBServer *)net->data;
 	CHECK_NUM_PARAMS(6);
 
+	// zscan name key score_start score_end limit [offset]
 	uint64_t limit = req[5].Uint64();
 	uint64_t offset = 0;
 	if(req.size() > 6){
-		offset = limit;
-		limit = offset + req[6].Uint64();
+		offset = req[6].Uint64();
 	}
-	ZIterator *it = serv->ssdb->zscan(req[1], req[2], req[3], req[4], limit);
+	// the iterator has to produce the skipped items as well
+	ZIterator *it = serv->ssdb->zscan(req[1], req[2], req[3], req[4], limit + offset);
 	if(offset > 0){
 		it->skip(offset);
 	}
@@ -408,9 +409,13 @@ static int _zincr(SSDB *ssdb, const Request &req, Response *resp, int dir){
 	if(req.size() > 3){
 		by = req[3].Int64();
 	}
-	int64_t new_val;
+	int64_t new_val = 0;
 	int ret = ssdb->zincr(req[1], req[2], dir * by, &new_val);
-	resp->reply_int(ret, new_val);
+	if(ret == 0){
+		resp->reply_status(-1, "value is not an integer or out of range");
+	}else{
+		resp->reply_int(ret, new_val);
+	}
 	return 0;
 }
 

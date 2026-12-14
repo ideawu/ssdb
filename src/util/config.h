@@ -40,6 +40,7 @@ class Config{
 		Config* build_key_path(const char *key);
 		Config* add_child(const char *key, const char *val="", int lineno=0);
 		const Config* find_child(const char *key) const;
+		const Config* find_child_for_path(const char *key, bool want_section) const;
 	public:
 		Config(const char *key=NULL, const char *val=NULL);
 		~Config();

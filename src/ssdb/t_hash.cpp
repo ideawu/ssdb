@@ -51,6 +51,7 @@ int SSDBImpl::hdel(const Bytes &name, const Bytes &key, char log_type){
 int SSDBImpl::hincr(const Bytes &name, const Bytes &key, int64_t by, int64_t *new_val, char log_type){
 	Transaction trans(binlogs);
 
+	*new_val = 0;
 	std::string old;
 	int ret = this->hget(name, key, &old);
 	if(ret == -1){
@@ -58,8 +59,12 @@ int SSDBImpl::hincr(const Bytes &name, const Bytes &key, int64_t by, int64_t *ne
 	}else if(ret == 0){
 		*new_val = by;
 	}else{
-		*new_val = str_to_int64(old) + by;
-		if(errno != 0){
+		// reject values that are not int64 or that would overflow
+		int64_t cur = 0;
+		if(!str_to_int64_checked(old.data(), old.size(), &cur)){
+			return 0;
+		}
+		if(!add_int64_checked(cur, by, new_val)){
 			return 0;
 		}
 	}
@@ -293,12 +298,20 @@ int64_t SSDBImpl::hfix(const Bytes &name){
 	}
 	delete it;
 
+	// The repaired counter has to go through the binlog, otherwise the
+	// slaves keep the old (wrong) value and the two nodes drift apart.
 	std::string size_key = encode_hsize_key(name);
 	if(size == 0){
-		ldb->Delete(leveldb::WriteOptions(), size_key);
+		binlogs->Delete(size_key);
 	}else{
-		ldb->Put(leveldb::WriteOptions(), size_key, leveldb::Slice((char *)&size, sizeof(int64_t)));
+		binlogs->Put(size_key, leveldb::Slice((char *)&size, sizeof(int64_t)));
 	}
-	
+	binlogs->add_log(BinlogType::SYNC, BinlogCommand::HSIZE, size_key);
+
+	leveldb::Status s = binlogs->commit();
+	if(!s.ok()){
+		log_error("hfix error: %s", s.ToString().c_str());
+		return -1;
+	}
 	return size;
 }

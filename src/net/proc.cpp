@@ -46,6 +46,12 @@ void ProcMap::set_proc(const std::string &c, const char *sflags, proc_t proc){
 			case 't':
 				cmd->flags |= Command::FLAG_THREAD;
 				break;
+			case 's':
+				// slow command: own worker pool
+				cmd->flags |= Command::FLAG_READ;
+				cmd->flags |= Command::FLAG_THREAD;
+				cmd->flags |= Command::FLAG_SLOW;
+				break;
 		}
 	}
 }

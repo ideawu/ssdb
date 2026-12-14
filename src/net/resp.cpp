@@ -18,21 +18,35 @@ void Response::add(int s){
 	add((int64_t)s);
 }
 
+// The buffer must be large enough for the longest representation plus the
+// terminating NUL: "-9223372036854775808" is 20 characters, so 24 is enough.
 void Response::add(int64_t s){
-	char buf[20];
-	sprintf(buf, "%" PRId64 "", s);
+	char buf[24];
+	snprintf(buf, sizeof(buf), "%" PRId64, s);
 	resp.push_back(buf);
 }
 
+// "18446744073709551615" is 20 characters, so 24 is enough.
 void Response::add(uint64_t s){
-	char buf[20];
-	sprintf(buf, "%" PRIu64 "", s);
+	char buf[24];
+	snprintf(buf, sizeof(buf), "%" PRIu64, s);
 	resp.push_back(buf);
 }
 
 void Response::add(double s){
-	char buf[30];
-	snprintf(buf, sizeof(buf), "%f", s);
+	// "%f" of a large double needs more than 24 bytes, so size the buffer
+	// dynamically instead of silently truncating the value.
+	char buf[64];
+	int n = snprintf(buf, sizeof(buf), "%f", s);
+	if(n < 0){
+		return;
+	}
+	if((size_t)n >= sizeof(buf)){
+		std::string big((size_t)n + 1, '\0');
+		snprintf(&big[0], big.size(), "%f", s);
+		resp.push_back(big);
+		return;
+	}
 	resp.push_back(buf);
 }
 

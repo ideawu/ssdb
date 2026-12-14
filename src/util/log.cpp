@@ -152,7 +152,7 @@ void Logger::close(){
 
 void Logger::rotate(){
 	::close(this->fd);
-	
+
 	char newpath[PATH_MAX];
 	time_t time;
 	struct timeval tv;
@@ -160,14 +160,27 @@ void Logger::rotate(){
 	gettimeofday(&tv, NULL);
 	time = tv.tv_sec;
 	tm = localtime_r(&time, &tm_tmp);
-	sprintf(newpath, "%s.%04d%02d%02d-%02d%02d%02d",
+
+	int n = snprintf(newpath, sizeof(newpath), "%s.%04d%02d%02d-%02d%02d%02d",
 		this->filename,
 		tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
 		tm->tm_hour, tm->tm_min, tm->tm_sec);
+	if(n < 0 || (size_t)n >= sizeof(newpath)){
+		// the rotated name would not fit: keep the current log file
+		this->fd = ::open(this->filename, O_CREAT | O_WRONLY | O_APPEND, 0644);
+		if(this->fd == -1){
+			fprintf(stderr, "open log file %s error - %s\n", this->filename, strerror(errno));
+		}
+		return;
+	}
 
 	//printf("rename %s => %s\n", this->filename, newpath);
 	int ret = rename(this->filename, newpath);
 	if(ret == -1){
+		this->fd = ::open(this->filename, O_CREAT | O_WRONLY | O_APPEND, 0644);
+		if(this->fd == -1){
+			fprintf(stderr, "open log file %s error - %s\n", this->filename, strerror(errno));
+		}
 		return;
 	}
 	this->fd = ::open(filename, O_CREAT | O_WRONLY | O_APPEND, 0644);
@@ -264,7 +277,30 @@ int Logger::logv(int level, const char *fmt, va_list ap){
 	if(this->mutex){
 		pthread_mutex_lock(this->mutex);
 	}
-	write(this->fd, buf, len);
+	{
+		// write() may write fewer bytes than requested; loop until the
+		// whole record is out, and do not lose the record on EINTR.
+		ssize_t written = 0;
+		while(written < len){
+			ssize_t n = write(this->fd, buf + written, len - written);
+			if(n > 0){
+				written += n;
+				continue;
+			}
+			if(n < 0 && errno == EINTR){
+				continue;
+			}
+			break;
+		}
+		if(written != len){
+			// the log file is gone or full: do not spin on it
+			static int reported = 0;
+			if(!reported){
+				reported = 1;
+				fprintf(stderr, "log write failed: %s\n", strerror(errno));
+			}
+		}
+	}
 
 	if(this->fd != STDOUT_FILENO && this->fd != STDERR_FILENO){
 		stats.w_curr += len;

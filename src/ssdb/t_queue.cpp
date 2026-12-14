@@ -420,6 +420,9 @@ int SSDBImpl::qfix(const Bytes &name){
 		qset_one(this, name, QFRONT_SEQ, Bytes(&seq_min, sizeof(seq_min)));
 		qset_one(this, name, QBACK_SEQ, Bytes(&seq_max, sizeof(seq_max)));
 	}
+	// the repaired counter has to be replicated, otherwise the slaves keep
+	// the old value
+	this->binlogs->add_log(BinlogType::SYNC, BinlogCommand::QSIZE, encode_qsize_key(name));
 		
 	leveldb::Status s = binlogs->commit();
 	if(!s.ok()){
@@ -471,18 +474,34 @@ int SSDBImpl::qslice(const Bytes &name, int64_t begin, int64_t end,
 			seq_end = b_seq + end + 1;
 		}
 	}
-	
-	for(; seq_begin <= seq_end; seq_begin++){
-		std::string item;
-		ret = qget_by_seq(this->ldb, name, seq_begin, &item);
-		if(ret == -1){
-			return -1;
-		}
-		if(ret == 0){
-			return 0;
-		}
-		list->push_back(item);
+
+	if(seq_begin > seq_end){
+		return 0;
 	}
+
+	/*
+	 * The items are stored with their sequence number as a big endian
+	 * suffix, so the whole slice is one contiguous key range. Scanning that
+	 * range is a single pass over the index instead of one database lookup
+	 * per element.
+	 */
+	std::string key_begin = encode_qitem_key(name, seq_begin);
+	std::string key_end = encode_qitem_key(name, seq_end);
+
+	leveldb::ReadOptions iterate_options;
+	iterate_options.fill_cache = false;
+	leveldb::Iterator *it = ldb->NewIterator(iterate_options);
+	it->Seek(key_begin);
+	while(it->Valid()){
+		leveldb::Slice k = it->key();
+		if(k.compare(key_end) > 0){
+			break;
+		}
+		leveldb::Slice v = it->value();
+		list->push_back(v.ToString());
+		it->Next();
+	}
+	delete it;
 	return 0;
 }
 

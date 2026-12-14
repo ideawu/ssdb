@@ -7,6 +7,7 @@ found in the LICENSE file.
 #define SSDB_BINLOG_H_
 
 #include <string>
+#include <atomic>
 #include "leveldb/db.h"
 #include "leveldb/options.h"
 #include "leveldb/slice.h"
@@ -49,25 +50,28 @@ public:
 class BinlogQueue{
 private:
 	leveldb::DB *db;
-	uint64_t min_seq_;
-	uint64_t last_seq;
+	// min_seq_ and last_seq are read by the clean-up thread without holding
+	// the mutex, so they have to be atomic.
+	std::atomic<uint64_t> min_seq_;
+	std::atomic<uint64_t> last_seq;
 	uint64_t tran_seq;
 	int capacity;
 	leveldb::WriteBatch batch;
+	bool sync;
 
 	volatile bool thread_quit;
 	static void* log_clean_thread_func(void *arg);
 	int del(uint64_t seq);
 	// [start, end] includesive
 	int del_range(uint64_t start, uint64_t end);
-	
+
 	void clean_obsolete_binlogs();
 	void merge();
 	bool enabled;
 public:
 	Mutex mutex;
 
-	BinlogQueue(leveldb::DB *db, bool enabled=true, int capacity=20000000);
+	BinlogQueue(leveldb::DB *db, bool enabled=true, int capacity=20000000, bool sync=false);
 	~BinlogQueue();
 	void begin();
 	void rollback();
@@ -78,12 +82,12 @@ public:
 	void Delete(const leveldb::Slice& key);
 	void add_log(char type, char cmd, const leveldb::Slice &key);
 	void add_log(char type, char cmd, const std::string &key);
-		
+
 	int get(uint64_t seq, Binlog *log) const;
 	int update(uint64_t seq, char type, char cmd, const std::string &key);
-		
+
 	void flush();
-		
+
 	/** @returns
 	 1 : log.seq greater than or equal to seq
 	 0 : not found
@@ -92,14 +96,14 @@ public:
 	int find_next(uint64_t seq, Binlog *log) const;
 	int find_min(Binlog *log) const;
 	int find_last(Binlog *log) const;
-	
+
 	uint64_t min_seq() const{
-		return min_seq_;
+		return min_seq_.load();
 	}
 	uint64_t max_seq() const{
-		return last_seq;
+		return last_seq.load();
 	}
-		
+
 	std::string stats() const;
 };
 

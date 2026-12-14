@@ -181,6 +181,38 @@ const Config* Config::find_child(const char *key) const{
 	return NULL;
 }
 
+/*
+ * A key may appear twice: once as a plain value ("binlog: yes") and once as
+ * a section ("binlog:" followed by indented children). When a path is
+ * resolved we must pick the right one:
+ *   - while descending into a section, prefer the child that has children
+ *   - for the last element of the path, prefer the child that is a plain value
+ * Without this, "replication.binlog" and "replication.binlog.capacity" were
+ * mutually exclusive: whichever was written last silently disabled the other.
+ */
+const Config* Config::find_child_for_path(const char *key, bool want_section) const{
+	const Config *value_child = NULL;
+	const Config *section_child = NULL;
+	for(int i = (int)children.size()-1; i >= 0; i--){
+		if(children[i]->key != key){
+			continue;
+		}
+		if(children[i]->children.empty()){
+			if(value_child == NULL){
+				value_child = children[i];
+			}
+		}else{
+			if(section_child == NULL){
+				section_child = children[i];
+			}
+		}
+	}
+	if(want_section){
+		return section_child ? section_child : value_child;
+	}
+	return value_child ? value_child : section_child;
+}
+
 const Config* Config::get(const char *key) const{
 	char path[CONFIG_MAX_LINE];
 	const Config *conf = this;
@@ -194,11 +226,13 @@ const Config* Config::get(const char *key) const{
 			case '.':
 			case '/':
 				*(fs - 1) = '\0';
-				conf = conf->find_child(f);
+				// more path components follow: descend into a section
+				conf = conf->find_child_for_path(f, true);
 				f = fs;
 				break;
 			case '\0':
-				conf = conf->find_child(f);
+				// last component of the path: prefer a plain value
+				conf = conf->find_child_for_path(f, false);
 				return conf;
 			default:
 				break;

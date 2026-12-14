@@ -48,7 +48,12 @@ public:
 	static const char QPOP_BACK		= 12;
 	static const char QPOP_FRONT	= 13;
 	static const char QSET			= 14;
-	
+
+	// repaired size counters (hfix/zfix/qfix)
+	static const char HSIZE			= 15;
+	static const char ZSIZE			= 16;
+	static const char QSIZE			= 17;
+
 	static const char BEGIN  = 7;
 	static const char END    = 8;
 };

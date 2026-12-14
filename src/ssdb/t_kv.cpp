@@ -155,6 +155,7 @@ int SSDBImpl::incr(const Bytes &key, int64_t by, int64_t *new_val, char log_type
 	}
 	Transaction trans(binlogs);
 
+	*new_val = 0;
 	std::string old;
 	int ret = this->get(key, &old);
 	if(ret == -1){
@@ -162,8 +163,14 @@ int SSDBImpl::incr(const Bytes &key, int64_t by, int64_t *new_val, char log_type
 	}else if(ret == 0){
 		*new_val = by;
 	}else{
-		*new_val = str_to_int64(old) + by;
-		if(errno != 0){
+		// the stored value must be a valid int64, and the result must not
+		// overflow: a silent wrap-around would corrupt the counter and, with
+		// it, crash the response formatting.
+		int64_t cur = 0;
+		if(!str_to_int64_checked(old.data(), old.size(), &cur)){
+			return 0;
+		}
+		if(!add_int64_checked(cur, by, new_val)){
 			return 0;
 		}
 	}

@@ -234,13 +234,28 @@ int proc_sync140(NetworkServer *net, Link *link, const Request &req, Response *r
 }
 
 // slaveof id host port [auth last_seq last_key]
+// slaveof no one  -- detach from the master
 int proc_slaveof(NetworkServer *net, Link *link, const Request &req, Response *resp){
 	SSDBServer *serv = (SSDBServer *)net->data;
-	CHECK_NUM_PARAMS(3);
-	
+
+	if(req.size() >= 2 && (req[1] == "no" || req[1] == "none")){
+		// "slaveof no one" detaches this node from its master
+		serv->remove_all_slaves();
+		resp->push_back("ok");
+		return 0;
+	}
+
+	// id, host and port are all required
+	CHECK_NUM_PARAMS(4);
+
 	std::string id = req[1].String();
 	std::string host = req[2].String();
 	int port = req[3].Int();
+	if(port <= 0 || port > 65535){
+		resp->push_back("client_error");
+		resp->push_back("invalid port");
+		return 0;
+	}
 	std::string auth;
 	uint64_t last_seq = 0;
 	std::string last_key;
@@ -257,7 +272,7 @@ int proc_slaveof(NetworkServer *net, Link *link, const Request &req, Response *r
 		last_key = req[6].String();
 		log_info("    last_key: %s", hexmem(last_key.data(), last_key.size()).c_str());
 	}
-	
+
 	serv->slaveof(id, host, port, auth, last_seq, last_key, false, 0);
 
 	resp->push_back("ok");

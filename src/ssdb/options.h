@@ -24,6 +24,10 @@ public:
 	std::string compression;
 	bool binlog;
 	size_t binlog_capacity;
+	// fsync every write before answering the client. Turning this on makes
+	// the server survive a machine crash without losing recent writes, at
+	// the cost of throughput.
+	bool sync;
 };
 
 #endif

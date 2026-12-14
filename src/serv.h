@@ -38,6 +38,10 @@ public:
 	~SSDBServer();
 	
 	int slaveof(const std::string &id, const std::string &host, int port, const std::string &auth, uint64_t last_seq, const std::string &last_key, bool is_mirror, int recv_timeout);
+	// stop and forget the slave with the given id
+	int remove_slave(const std::string &id);
+	// stop and forget every slave
+	int remove_all_slaves();
 
 	int set_kv_range(const std::string &s, const std::string &e);
 	int get_kv_range(std::string *s, std::string *e);

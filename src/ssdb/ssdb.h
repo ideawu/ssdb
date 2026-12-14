@@ -40,6 +40,15 @@ public:
 	virtual int raw_del(const Bytes &key) = 0;
 	virtual int raw_get(const Bytes &key, std::string *val) = 0;
 
+	/*
+	 * Apply a raw key change and record it in the binlog with the given
+	 * command, so that the change is replicated to the slaves of this node.
+	 * An empty value means "delete the key". This is used by the repair
+	 * commands (hfix/zfix/qfix), whose effect on the size counters used to
+	 * be invisible to the slaves.
+	 */
+	virtual int apply_raw(const Bytes &key, const Bytes &val, char cmd, char log_type=BinlogType::SYNC) = 0;
+
 	/* key value */
 
 	virtual int set(const Bytes &key, const Bytes &val, char log_type=BinlogType::SYNC) = 0;

@@ -98,7 +98,7 @@ class SSDB_Response(object):
 					pass
 					val = int(resp[1])
 					this.set('ok', val)
-				except Exception , e:
+				except Exception as e:
 					pass
 					this.set('server_error', 'Invalid response')
 			else:
@@ -122,7 +122,7 @@ class SSDB_Response(object):
 					pass
 					val = float(resp[1])
 					this.set('ok', val)
-				except Exception , e:
+				except Exception as e:
 					pass
 					this.set('server_error', 'Invalid response')
 			else:
@@ -158,7 +158,7 @@ class SSDB_Response(object):
 					try:
 						pass
 						v = int(v)
-					except Exception , e:
+					except Exception as e:
 						pass
 						v = - (1)
 					data['index'].append(k)
@@ -209,7 +209,7 @@ class SSDB(object):
 
 	def __init__(this, host, port):
 		pass
-		this.recv_buf = ''
+		this.recv_buf = b''
 		this._closed = False
 		family = socket.AF_INET
 
@@ -274,7 +274,7 @@ class SSDB(object):
 				try:
 					pass
 					size = int(params[2])
-				except Exception , e:
+				except Exception as e:
 					pass
 
 				if size==1:
@@ -335,17 +335,19 @@ class SSDB(object):
 		ps = []
 
 		_cpy_r_0 = _cpy_l_1 = data
-		if type(_cpy_r_0).__name__ == 'dict': _cpy_b_3=True; _cpy_l_1=_cpy_r_0.iterkeys()
+		if type(_cpy_r_0).__name__ == 'dict': _cpy_b_3=True; _cpy_l_1=_cpy_r_0.keys()
 		else: _cpy_b_3=False;
 		for _cpy_k_2 in _cpy_l_1:
 			if _cpy_b_3: p=_cpy_r_0[_cpy_k_2]
 			else: p=_cpy_k_2
 			pass
 			p = str(p)
-			ps.append(str(len(p)))
-			ps.append(p)
-		nl = '\n'
-		s = (nl.join(ps) + '\n\n')
+			# the length prefix counts bytes, not characters
+			pb = p.encode('utf-8', 'surrogateescape')
+			ps.append(str(len(pb)).encode('ascii'))
+			ps.append(pb)
+		nl = b'\n'
+		s = (nl.join(ps) + b'\n\n')
 		try:
 			pass
 
@@ -361,7 +363,7 @@ class SSDB(object):
 				if len(s)==0:
 					pass
 					break
-		except socket.error , e:
+		except socket.error as e:
 			pass
 			return - (1)
 		return ret
@@ -371,11 +373,11 @@ class SSDB(object):
 		try:
 			pass
 			data = this.sock.recv(1024 * 8)
-		except Exception , e:
+		except Exception as e:
 			pass
-			data = ''
+			data = b''
 
-		if data=='':
+		if data==b'':
 			pass
 			this.close()
 			return 0
@@ -408,7 +410,7 @@ class SSDB(object):
 		while True:
 			pass
 			spos = epos
-			epos = this.recv_buf.find('\n', spos)
+			epos = this.recv_buf.find(b'\n', spos)
 
 			if epos==- (1):
 				pass
@@ -417,7 +419,7 @@ class SSDB(object):
 			line = this.recv_buf[spos : epos]
 			spos = epos
 
-			if line.strip()=='':
+			if line.strip()==b'':
 				pass
 
 				if len(ret)==0:
@@ -430,7 +432,7 @@ class SSDB(object):
 			try:
 				pass
 				num = int(line)
-			except Exception , e:
+			except Exception as e:
 				pass
 				return []
 			epos = (spos + num)
@@ -439,9 +441,11 @@ class SSDB(object):
 				pass
 				break
 			data = this.recv_buf[spos : epos]
-			ret.append(data)
+			# the values may hold arbitrary binary data, the surrogates keep
+			# the byte sequence intact
+			ret.append(data.decode('utf-8', 'surrogateescape'))
 			spos = epos
-			epos = this.recv_buf.find('\n', spos)
+			epos = this.recv_buf.find(b'\n', spos)
 
 			if epos==- (1):
 				pass
