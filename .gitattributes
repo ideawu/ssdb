@@ -1,0 +1,29 @@
+# Normalize line endings in the repository.
+# Scripts and Makefiles MUST stay LF: the build breaks on CRLF
+# (build.sh: line 6: $'\r': command not found).
+* text=auto eol=lf
+
+*.sh    text eol=lf
+Makefile text eol=lf
+*.mk   text eol=lf
+*.conf text eol=lf
+*.in   text eol=lf
+*.py   text eol=lf
+*.php  text eol=lf
+*.cpy  text eol=lf
+
+# binary
+*.png  binary
+*.svg  binary
+*.jpg  binary
+*.gif  binary
+*.ico  binary
+*.so   binary
+*.a    binary
+*.o    binary
+
+# vendored third party code: leave the bytes exactly as they are
+deps/** -text
+
+# this file is stored with CRLF in the repository
+api/cpy/SSDB.cpy -text

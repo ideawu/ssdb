@@ -72,7 +72,7 @@ if [ ! -f Makefile ]; then
 	echo ""
 	echo "##### building snappy... #####"
 	./configure $SNAPPY_HOST
-	# FUCK! snappy compilation doesn't work on some linux!
+	# snappy does not compile on some linux distributions out of the box
 	find . | xargs touch
 	make
 	echo "##### building snappy finished #####"
@@ -102,54 +102,76 @@ case "$TARGET_OS" in
 esac
 
 
-rm -f src/version.h
-echo "#ifndef SSDB_DEPS_H" >> src/version.h
-echo "#ifndef SSDB_VERSION" >> src/version.h
-echo "#define SSDB_VERSION \"`cat version`\"" >> src/version.h
-echo "#endif" >> src/version.h
-echo "#endif" >> src/version.h
+# The generated files are only written when their content changes, so that
+# an unchanged version does not force a rebuild of every object file.
+write_if_changed () {
+	if [ -f "$1" ] && cmp -s "$1" "$2"; then
+		rm -f "$2"
+	else
+		chmod 644 "$2"
+		mv -f "$2" "$1"
+	fi
+}
+
+TMP_VERSION_H=`mktemp`
+echo "#ifndef SSDB_DEPS_H" >> $TMP_VERSION_H
+echo "#ifndef SSDB_VERSION" >> $TMP_VERSION_H
+echo "#define SSDB_VERSION \"`cat version`\"" >> $TMP_VERSION_H
+echo "#endif" >> $TMP_VERSION_H
+echo "#endif" >> $TMP_VERSION_H
 case "$TARGET_OS" in
 	CYGWIN*|FreeBSD)
 	;;
 	OS_ANDROID_CROSSCOMPILE)
-        echo "#define OS_ANDROID 1" >> src/version.h
+        echo "#define OS_ANDROID 1" >> $TMP_VERSION_H
 	;;
 	*)
-		echo "#ifndef IOS" >> src/version.h
-		echo "#include <stdlib.h>" >> src/version.h
-		echo "#include <jemalloc/jemalloc.h>" >> src/version.h
-		echo "#endif" >> src/version.h
+		echo "#ifndef IOS" >> $TMP_VERSION_H
+		echo "#include <stdlib.h>" >> $TMP_VERSION_H
+		echo "#include <jemalloc/jemalloc.h>" >> $TMP_VERSION_H
+		echo "#endif" >> $TMP_VERSION_H
 	;;
 esac
+write_if_changed src/version.h $TMP_VERSION_H
 
-rm -f build_config.mk
-echo CC=$CC >> build_config.mk
-echo CXX=$CXX >> build_config.mk
-echo "MAKE=$MAKE" >> build_config.mk
-echo "LEVELDB_PATH=$LEVELDB_PATH" >> build_config.mk
-echo "JEMALLOC_PATH=$JEMALLOC_PATH" >> build_config.mk
-echo "SNAPPY_PATH=$SNAPPY_PATH" >> build_config.mk
+TMP_CONFIG_MK=`mktemp`
+echo CC=$CC >> $TMP_CONFIG_MK
+echo CXX=$CXX >> $TMP_CONFIG_MK
+echo "MAKE=$MAKE" >> $TMP_CONFIG_MK
+echo "LEVELDB_PATH=$LEVELDB_PATH" >> $TMP_CONFIG_MK
+echo "JEMALLOC_PATH=$JEMALLOC_PATH" >> $TMP_CONFIG_MK
+echo "SNAPPY_PATH=$SNAPPY_PATH" >> $TMP_CONFIG_MK
 
-echo "CFLAGS=" >> build_config.mk
-echo "CFLAGS = -DNDEBUG -D__STDC_FORMAT_MACROS -Wall -O2 -Wno-sign-compare" >> build_config.mk
-echo "CFLAGS += ${PLATFORM_CFLAGS}" >> build_config.mk
-echo "CFLAGS += -I \"$LEVELDB_PATH/include\"" >> build_config.mk
+echo "CFLAGS=" >> $TMP_CONFIG_MK
+# -fno-strict-aliasing: the code reads integers out of byte buffers through
+#   pointer casts, which the compiler is otherwise allowed to miscompile
+# -std=c++11: leveldb 1.20 already requires it
+echo "CFLAGS = -DNDEBUG -D__STDC_FORMAT_MACROS -Wall -O2 -Wno-sign-compare -fno-strict-aliasing -std=c++11" >> $TMP_CONFIG_MK
+if test -n "$DEBUG"; then
+	echo "CFLAGS = -DDEBUG -D__STDC_FORMAT_MACROS -Wall -O0 -g -fno-strict-aliasing -std=c++11" >> $TMP_CONFIG_MK
+fi
+if test -n "$SANITIZE"; then
+	echo "CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer" >> $TMP_CONFIG_MK
+	echo "CLIBS += -fsanitize=address,undefined" >> $TMP_CONFIG_MK
+fi
+echo "CFLAGS += ${PLATFORM_CFLAGS}" >> $TMP_CONFIG_MK
+echo "CFLAGS += -I \"$LEVELDB_PATH/include\"" >> $TMP_CONFIG_MK
+echo "CFLAGS += -pthread" >> $TMP_CONFIG_MK
 
-echo "CLIBS=" >> build_config.mk
-echo "CLIBS += \"$LEVELDB_PATH/out-static/libleveldb.a\"" >> build_config.mk
-echo "CLIBS += \"$SNAPPY_PATH/.libs/libsnappy.a\"" >> build_config.mk
+echo "CLIBS=" >> $TMP_CONFIG_MK
+echo "CLIBS += \"$LEVELDB_PATH/out-static/libleveldb.a\"" >> $TMP_CONFIG_MK
+echo "CLIBS += \"$SNAPPY_PATH/.libs/libsnappy.a\"" >> $TMP_CONFIG_MK
 
 case "$TARGET_OS" in
 	CYGWIN*|FreeBSD|OS_ANDROID_CROSSCOMPILE)
 	;;
 	*)
-		echo "CLIBS += \"$JEMALLOC_PATH/lib/libjemalloc.a\"" >> build_config.mk
-		echo "CFLAGS += -I \"$JEMALLOC_PATH/include\"" >> build_config.mk
+		echo "CLIBS += \"$JEMALLOC_PATH/lib/libjemalloc.a\"" >> $TMP_CONFIG_MK
+		echo "CFLAGS += -I \"$JEMALLOC_PATH/include\"" >> $TMP_CONFIG_MK
 	;;
 esac
 
-echo "CLIBS += ${PLATFORM_CLIBS}" >> build_config.mk
-
+echo "CLIBS += ${PLATFORM_CLIBS}" >> $TMP_CONFIG_MK
 
 if test -z "$TMPDIR"; then
     TMPDIR=/tmp
@@ -160,6 +182,7 @@ g++ -x c++ - -o $TMPDIR/ssdb_build_test.$$ 2>/dev/null <<EOF
 	int main() {}
 EOF
 if [ "$?" = 0 ]; then
-	echo "CFLAGS += -DNEW_MAC" >> build_config.mk
+	echo "CFLAGS += -DNEW_MAC" >> $TMP_CONFIG_MK
 fi
 
+write_if_changed build_config.mk $TMP_CONFIG_MK

@@ -1,6 +1,14 @@
 PREFIX=/usr/local/ssdb
 
-$(shell sh build.sh 1>&2)
+# the default goal must stay "all"; the rule below would otherwise become it
+.DEFAULT_GOAL := all
+
+# build.sh generates build_config.mk. The rule keeps it from running on
+# every make invocation, which used to rewrite src/version.h and force a
+# rebuild of every object file.
+build_config.mk:
+	sh build.sh 1>&2
+
 include build_config.mk
 
 all:
@@ -35,6 +43,7 @@ install:
 	mkdir -p ${PREFIX}/var_slave
 	cp -f ssdb-server ssdb.conf ssdb_slave.conf ${PREFIX}
 	cp -rf api ${PREFIX}
+	cp -rf tests ${PREFIX}
 	cp -rf \
 		tools/ssdb-bench \
 		tools/ssdb-cli tools/ssdb_cli \
@@ -44,6 +53,11 @@ install:
 	cp -rf deps/cpy ${PREFIX}/deps
 	chmod 755 ${PREFIX}
 	rm -f ${PREFIX}/Makefile
+
+# run the regression tests against a running server
+#   make test HOST=127.0.0.1 PORT=8888
+test:
+	python3 tests/test_ssdb.py $(HOST) $(PORT)
 
 clean:
 	rm -f *.exe.stackdump

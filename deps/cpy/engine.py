@@ -465,7 +465,7 @@ class CpyBuilder:
 		if var == None:
 			self.write('except %s:\n' % type)
 		else:
-			self.write('except %s , %s:\n' %(type, var))
+			self.write('except %s as %s:\n' %(type, var))
 
 	def op_finally(self):
 		self.write(self.indent())
