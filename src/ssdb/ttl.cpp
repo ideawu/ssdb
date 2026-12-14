@@ -90,6 +90,12 @@ int64_t ExpirationHandler::get_ttl(const Bytes &key){
 }
 
 void ExpirationHandler::load_expiration_keys_from_db(int num){
+	/*
+	 * Only the keys that expire first are kept in memory; the rest stays
+	 * in the database and is picked up by a later load. The list is read
+	 * in score order, so the first batch always holds the keys that are
+	 * due next.
+	 */
 	ZIterator *it;
 	it = ssdb->zscan(this->list_name, "", "", "", num);
 	int n = 0;
@@ -125,22 +131,40 @@ void ExpirationHandler::expire_loop(){
 		this->load_expiration_keys_from_db(BATCH_SIZE);
 	}
 
-	Locking l(&this->mutex);
-	if(this->fast_keys.empty()){
-		this->first_timeout = INT64_MAX;
-		return;
-	}
-	int64_t score;
-	std::string key;
-	if(this->fast_keys.front(&key, &score)){
-		this->first_timeout = score;
-		
-		if(score <= time_ms()){
-			log_debug("expired %s", key.c_str());
-			ssdb->del(key);
-			ssdb->zdel(this->list_name, key);
+	/*
+	 * Expire a batch of keys per pass. Handling only one key per pass
+	 * limited the server to 100 expirations per second.
+	 */
+	int expired = 0;
+	while(expired < BATCH_SIZE){
+		std::string key;
+		int64_t score = 0;
+		{
+			Locking l(&this->mutex);
+			if(this->fast_keys.empty()){
+				this->first_timeout = INT64_MAX;
+				break;
+			}
+			if(!this->fast_keys.front(&key, &score)){
+				this->first_timeout = INT64_MAX;
+				break;
+			}
+			this->first_timeout = score;
+			if(score > time_ms()){
+				break;
+			}
+		}
+
+		// the database operations take the binlog mutex, so they must not
+		// be done while holding the expiration mutex
+		log_debug("expired %s", key.c_str());
+		ssdb->del(key);
+		ssdb->zdel(this->list_name, key);
+		{
+			Locking l(&this->mutex);
 			this->fast_keys.pop_front();
 		}
+		expired ++;
 	}
 }
 

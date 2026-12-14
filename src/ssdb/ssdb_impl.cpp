@@ -18,6 +18,7 @@ found in the LICENSE file.
 SSDBImpl::SSDBImpl(){
 	ldb = NULL;
 	binlogs = NULL;
+	sync = false;
 }
 
 SSDBImpl::~SSDBImpl(){
@@ -58,7 +59,8 @@ SSDB* SSDB::open(const Options &opt, const std::string &dir){
 		log_error("open db failed: %s", status.ToString().c_str());
 		goto err;
 	}
-	ssdb->binlogs = new BinlogQueue(ssdb->ldb, opt.binlog, opt.binlog_capacity);
+	ssdb->binlogs = new BinlogQueue(ssdb->ldb, opt.binlog, opt.binlog_capacity, opt.sync);
+	ssdb->sync = opt.sync;
 
 	return ssdb;
 err:
@@ -78,6 +80,7 @@ int SSDBImpl::flushdb(){
 			leveldb::ReadOptions iterate_options;
 			iterate_options.fill_cache = false;
 			leveldb::WriteOptions write_opts;
+			write_opts.sync = this->sync;
 
 			it = ldb->NewIterator(iterate_options);
 			it->SeekToFirst();
@@ -133,6 +136,7 @@ Iterator* SSDBImpl::rev_iterator(const std::string &start, const std::string &en
 
 int SSDBImpl::raw_set(const Bytes &key, const Bytes &val){
 	leveldb::WriteOptions write_opts;
+	write_opts.sync = this->sync;
 	leveldb::Status s = ldb->Put(write_opts, slice(key), slice(val));
 	if(!s.ok()){
 		log_error("set error: %s", s.ToString().c_str());
@@ -143,6 +147,7 @@ int SSDBImpl::raw_set(const Bytes &key, const Bytes &val){
 
 int SSDBImpl::raw_del(const Bytes &key){
 	leveldb::WriteOptions write_opts;
+	write_opts.sync = this->sync;
 	leveldb::Status s = ldb->Delete(write_opts, slice(key));
 	if(!s.ok()){
 		log_error("del error: %s", s.ToString().c_str());
@@ -160,6 +165,24 @@ int SSDBImpl::raw_get(const Bytes &key, std::string *val){
 	}
 	if(!s.ok()){
 		log_error("get error: %s", s.ToString().c_str());
+		return -1;
+	}
+	return 1;
+}
+
+int SSDBImpl::apply_raw(const Bytes &key, const Bytes &val, char cmd, char log_type){
+	Transaction trans(binlogs);
+
+	if(val.empty()){
+		binlogs->Delete(slice(key));
+	}else{
+		binlogs->Put(slice(key), slice(val));
+	}
+	binlogs->add_log(log_type, cmd, slice(key));
+
+	leveldb::Status s = binlogs->commit();
+	if(!s.ok()){
+		log_error("apply_raw error: %s", s.ToString().c_str());
 		return -1;
 	}
 	return 1;

@@ -273,7 +273,7 @@ static int _hincr(SSDB *ssdb, const Request &req, Response *resp, int dir){
 	if(req.size() > 3){
 		by = req[3].Int64();
 	}
-	int64_t new_val;
+	int64_t new_val = 0;
 	int ret = ssdb->hincr(req[1], req[2], dir * by, &new_val);
 	if(ret == 0){
 		resp->reply_status(-1, "value is not an integer or out of range");

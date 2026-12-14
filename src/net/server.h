@@ -40,8 +40,11 @@ private:
 
 	int num_readers;
 	int num_writers;
+	int num_slow;
 	ProcWorkerPool *writer;
 	ProcWorkerPool *reader;
+	// pool for slow commands, e.g. zrank
+	ProcWorkerPool *slow;
 	
 	bool readonly;
 

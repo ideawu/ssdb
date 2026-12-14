@@ -57,6 +57,7 @@ int SSDBImpl::zdel(const Bytes &name, const Bytes &key, char log_type){
 int SSDBImpl::zincr(const Bytes &name, const Bytes &key, int64_t by, int64_t *new_val, char log_type){
 	Transaction trans(binlogs);
 
+	*new_val = 0;
 	std::string old;
 	int ret = this->zget(name, key, &old);
 	if(ret == -1){
@@ -64,7 +65,14 @@ int SSDBImpl::zincr(const Bytes &name, const Bytes &key, int64_t by, int64_t *ne
 	}else if(ret == 0){
 		*new_val = by;
 	}else{
-		*new_val = str_to_int64(old) + by;
+		// reject values that are not int64 or that would overflow
+		int64_t cur = 0;
+		if(!str_to_int64_checked(old.data(), old.size(), &cur)){
+			return 0;
+		}
+		if(!add_int64_checked(cur, by, new_val)){
+			return 0;
+		}
 	}
 
 	ret = zset_one(this, name, key, str(*new_val), log_type);
@@ -286,17 +294,21 @@ int SSDBImpl::zrlist(const Bytes &name_s, const Bytes &name_e, uint64_t limit,
 	return 0;
 }
 
-static std::string filter_score(const Bytes &score){
-	int64_t s = score.Int64();
-	return str(s);
+static bool filter_score(const Bytes &score, std::string *out){
+	// an unparsable score must not silently become 0
+	int64_t s = 0;
+	if(!str_to_int64_checked(score.data(), score.size(), &s)){
+		return false;
+	}
+	*out = str(s);
+	return true;
 }
 
 // returns the number of newly added items
 static int zset_one(SSDBImpl *ssdb, const Bytes &name, const Bytes &key, const Bytes &score, char log_type){
 	if(name.empty() || key.empty()){
 		log_error("empty name or key!");
-		return 0;
-		//return -1;
+		return -1;
 	}
 	if(name.size() > SSDB_KEY_LEN_MAX ){
 		log_error("name too long!");
@@ -306,7 +318,11 @@ static int zset_one(SSDBImpl *ssdb, const Bytes &name, const Bytes &key, const B
 		log_error("key too long!");
 		return -1;
 	}
-	std::string new_score = filter_score(score);
+	std::string new_score;
+	if(!filter_score(score, &new_score)){
+		log_error("invalid score!");
+		return -1;
+	}
 	std::string old_score;
 	int found = ssdb->zget(name, key, &old_score);
 	if(found == 0 || old_score != new_score){
@@ -416,12 +432,9 @@ int64_t SSDBImpl::zfix(const Bytes &name){
 				hexmem(key.data(), key.size()).c_str(),
 				hexmem(score.data(), score.size()).c_str()
 				);
-			s = ldb->Put(leveldb::WriteOptions(), buf, score);
-			if(!s.ok()){
-				log_error("db error! %s", s.ToString().c_str());
-				size = -1;
-				break;
-			}
+			// write through the binlog so that the slaves get the repair too
+			binlogs->Put(buf, score);
+			binlogs->add_log(BinlogType::SYNC, BinlogCommand::ZSET, buf);
 		}
 	}
 	delete it;
@@ -436,14 +449,10 @@ int64_t SSDBImpl::zfix(const Bytes &name){
 	if(old_size != size){
 		log_info("fix zsize, name: %s, size: %" PRId64 " => %" PRId64,
 			hexmem(name.data(), name.size()).c_str(), old_size, size);
-		std::string size_key = encode_zsize_key(name);
-		if(size == 0){
-			s = ldb->Delete(leveldb::WriteOptions(), size_key);
-		}else{
-			s = ldb->Put(leveldb::WriteOptions(), size_key, leveldb::Slice((char *)&size, sizeof(int64_t)));
-		}
 	}
-	
+	// the counter is written unconditionally further down, together with the
+	// binlog entry, so that the slaves are repaired as well
+
 	//////////////////////////////////////////
 
 	it_start = encode_zset_key(name, "");
@@ -483,12 +492,11 @@ int64_t SSDBImpl::zfix(const Bytes &name){
 				hexmem(key.data(), key.size()).c_str(),
 				hexmem(score.data(), score.size()).c_str()
 				);
-			s = ldb->Put(leveldb::WriteOptions(), buf, "");
-			if(!s.ok()){
-				log_error("db error! %s", s.ToString().c_str());
-				size = -1;
-				break;
-			}
+			// the missing index entry is recreated by replaying the zset
+			// operation on the slaves as well
+			std::string zkey = encode_zset_key(name, key);
+			binlogs->Put(slice(zkey), slice(score));
+			binlogs->add_log(BinlogType::SYNC, BinlogCommand::ZSET, zkey);
 		}
 	}
 	delete it;
@@ -503,15 +511,29 @@ int64_t SSDBImpl::zfix(const Bytes &name){
 	if(old_size != size){
 		log_info("fix zsize, name: %s, size: %" PRId64 " => %" PRId64,
 			hexmem(name.data(), name.size()).c_str(), old_size, size);
+	}
+	{
+		// The repaired counter is always published, not only when it
+		// changed: the point of the repair is to bring the slaves in line
+		// with this node as well.
 		std::string size_key = encode_zsize_key(name);
 		if(size == 0){
-			s = ldb->Delete(leveldb::WriteOptions(), size_key);
+			binlogs->Delete(size_key);
 		}else{
-			s = ldb->Put(leveldb::WriteOptions(), size_key, leveldb::Slice((char *)&size, sizeof(int64_t)));
+			binlogs->Put(size_key, leveldb::Slice((char *)&size, sizeof(int64_t)));
 		}
+		binlogs->add_log(BinlogType::SYNC, BinlogCommand::ZSIZE, size_key);
 	}
 	
 	//////////////////////////////////////////
-	
+
+	// the transaction above only collects the changes, they have to be
+	// written out explicitly
+	s = binlogs->commit();
+	if(!s.ok()){
+		log_error("zfix error: %s", s.ToString().c_str());
+		return -1;
+	}
+
 	return size;
 }

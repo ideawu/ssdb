@@ -12,6 +12,13 @@ found in the LICENSE file.
 
 /* Binlog */
 
+/*
+ * The sequence number inside the log record keeps the host byte order on
+ * purpose: changing it would invalidate binlogs written by an older
+ * version, which would break replication across an upgrade. It is read
+ * back with memcpy(), which avoids the unaligned access and the strict
+ * aliasing violation of a "*(uint64_t *)ptr" cast.
+ */
 Binlog::Binlog(uint64_t seq, char type, char cmd, const leveldb::Slice &key){
 	buf.append((char *)(&seq), sizeof(uint64_t));
 	buf.push_back(type);
@@ -20,7 +27,12 @@ Binlog::Binlog(uint64_t seq, char type, char cmd, const leveldb::Slice &key){
 }
 
 uint64_t Binlog::seq() const{
-	return *((uint64_t *)(buf.data()));
+	if(buf.size() < sizeof(uint64_t)){
+		return 0;
+	}
+	uint64_t seq = 0;
+	memcpy(&seq, buf.data(), sizeof(uint64_t));
+	return seq;
 }
 
 char Binlog::type() const{
@@ -130,6 +142,15 @@ std::string Binlog::dumps() const{
 		case BinlogCommand::QSET:
 			str.append("qset ");
 			break;
+		case BinlogCommand::HSIZE:
+			str.append("hsize ");
+			break;
+		case BinlogCommand::ZSIZE:
+			str.append("zsize ");
+			break;
+		case BinlogCommand::QSIZE:
+			str.append("qsize ");
+			break;
 	}
 	Bytes b = this->key();
 	str.append(hexmem(b.data(), b.size()));
@@ -139,44 +160,50 @@ std::string Binlog::dumps() const{
 
 /* SyncLogQueue */
 
+// The binlog key holds the sequence number as an explicit big endian
+// integer, so that the key order is the same on every platform.
 static inline std::string encode_seq_key(uint64_t seq){
-	seq = big_endian(seq);
 	std::string ret;
+	ret.reserve(1 + sizeof(uint64_t));
 	ret.push_back(DataType::SYNCLOG);
-	ret.append((char *)&seq, sizeof(seq));
+	for(int i=7; i>=0; i--){
+		ret.push_back((char)((seq >> (i * 8)) & 0xff));
+	}
 	return ret;
 }
 
 static inline uint64_t decode_seq_key(const leveldb::Slice &key){
 	uint64_t seq = 0;
 	if(key.size() == (sizeof(uint64_t) + 1) && key.data()[0] == DataType::SYNCLOG){
-		seq = *((uint64_t *)(key.data() + 1));
-		seq = big_endian(seq);
+		for(int i=0; i<8; i++){
+			seq = (seq << 8) | (uint8_t)key.data()[1 + i];
+		}
 	}
 	return seq;
 }
 
-BinlogQueue::BinlogQueue(leveldb::DB *db, bool enabled, int capacity){
+BinlogQueue::BinlogQueue(leveldb::DB *db, bool enabled, int capacity, bool sync){
 	this->db = db;
-	this->min_seq_ = 0;
-	this->last_seq = 0;
+	this->min_seq_.store(0);
+	this->last_seq.store(0);
 	this->tran_seq = 0;
 	this->capacity = capacity;
 	this->enabled = enabled;
+	this->sync = sync;
 
 	if(!this->enabled){
 		return;
 	}
-	
+
 	Binlog log;
 	if(this->find_last(&log) == 1){
-		this->last_seq = log.seq();
+		this->last_seq.store(log.seq());
 	}
 	if(this->find_min(&log) == 1){
-		this->min_seq_ = log.seq();
+		this->min_seq_.store(log.seq());
 	}
 	log_info("binlogs capacity: %d, min: %" PRIu64 ", max: %" PRIu64 "",
-		this->capacity, this->min_seq_, this->last_seq);
+		this->capacity, this->min_seq_.load(), this->last_seq.load());
 	// 这个方法有性能问题
 	// 但是, 如果不执行清理, 如果将 capacity 修改大, 可能会导致主从同步问题
 	//this->clean_obsolete_binlogs();
@@ -187,7 +214,7 @@ BinlogQueue::BinlogQueue(leveldb::DB *db, bool enabled, int capacity){
 	int err = pthread_create(&tid, NULL, &BinlogQueue::log_clean_thread_func, this);
 	if(err != 0){
 		log_fatal("can't create thread: %s", strerror(err));
-		exit(0);
+		exit(1);
 	}
 }
 
@@ -208,13 +235,13 @@ BinlogQueue::~BinlogQueue(){
 std::string BinlogQueue::stats() const{
 	std::string s;
 	s.append("    capacity : " + str(capacity) + "\n");
-	s.append("    min_seq  : " + str(min_seq_) + "\n");
-	s.append("    max_seq  : " + str(last_seq) + "");
+	s.append("    min_seq  : " + str(min_seq_.load()) + "\n");
+	s.append("    max_seq  : " + str(last_seq.load()) + "");
 	return s;
 }
 
 void BinlogQueue::begin(){
-	tran_seq = last_seq;
+	tran_seq = last_seq.load();
 	batch.Clear();
 }
 
@@ -224,9 +251,10 @@ void BinlogQueue::rollback(){
 
 leveldb::Status BinlogQueue::commit(){
 	leveldb::WriteOptions write_opts;
+	write_opts.sync = this->sync;
 	leveldb::Status s = db->Write(write_opts, &batch);
 	if(s.ok()){
-		last_seq = tran_seq;
+		last_seq.store(tran_seq);
 		tran_seq = 0;
 	}
 	return s;
@@ -387,7 +415,7 @@ int BinlogQueue::del(uint64_t seq){
 }
 
 void BinlogQueue::flush(){
-	del_range(this->min_seq_, this->last_seq);
+	del_range(this->min_seq_.load(), this->last_seq.load());
 }
 
 int BinlogQueue::del_range(uint64_t start, uint64_t end){
@@ -411,27 +439,33 @@ int BinlogQueue::del_range(uint64_t start, uint64_t end){
 
 void* BinlogQueue::log_clean_thread_func(void *arg){
 	BinlogQueue *logs = (BinlogQueue *)arg;
-	
-	while(!logs->thread_quit){
-		if(!logs->db){
-			break;
-		}
-		assert(logs->last_seq >= logs->min_seq_);
 
-		if(logs->last_seq - logs->min_seq_ < logs->capacity + 10000){
+	while(!logs->thread_quit){
+		{
+			// the pointer is cleared by the destructor under the same lock
+			Locking l(&logs->mutex);
+			if(!logs->db){
+				break;
+			}
+		}
+		uint64_t last_seq = logs->last_seq.load();
+		uint64_t min_seq = logs->min_seq_.load();
+		assert(last_seq >= min_seq);
+
+		if(last_seq - min_seq < (uint64_t)logs->capacity + 10000){
 			usleep(50 * 1000);
 			continue;
 		}
-		
-		uint64_t start = logs->min_seq_;
-		uint64_t end = logs->last_seq - logs->capacity;
+
+		uint64_t start = min_seq;
+		uint64_t end = last_seq - logs->capacity;
 		logs->del_range(start, end);
-		logs->min_seq_ = end + 1;
+		logs->min_seq_.store(end + 1);
 		log_info("clean %d logs[%" PRIu64 " ~ %" PRIu64 "], %d left, max: %" PRIu64 "",
-			end-start+1, start, end, logs->last_seq - logs->min_seq_ + 1, logs->last_seq);
+			end-start+1, start, end, last_seq - logs->min_seq_.load() + 1, last_seq);
 	}
 	log_debug("binlog clean_thread quit");
-	
+
 	logs->thread_quit = false;
 	return (void *)NULL;
 }
@@ -439,7 +473,7 @@ void* BinlogQueue::log_clean_thread_func(void *arg){
 // 因为老版本可能产生了断续的binlog
 // 例如, binlog-1 存在, 但后面的被删除了, 然后到 binlog-100000 时又开始存在.
 void BinlogQueue::clean_obsolete_binlogs(){
-	std::string key_str = encode_seq_key(this->min_seq_);
+	std::string key_str = encode_seq_key(this->min_seq_.load());
 	leveldb::ReadOptions iterate_options;
 	leveldb::Iterator *it = db->NewIterator(iterate_options);
 	it->Seek(key_str);
@@ -467,8 +501,8 @@ void BinlogQueue::clean_obsolete_binlogs(){
 // TESTING, slow, so not used
 void BinlogQueue::merge(){
 	std::map<std::string, uint64_t> key_map;
-	uint64_t start = min_seq_;
-	uint64_t end = last_seq;
+	uint64_t start = min_seq_.load();
+	uint64_t end = last_seq.load();
 	int reduce_count = 0;
 	int total = 0;
 	total = end - start + 1;

@@ -28,6 +28,9 @@ struct Command{
 	static const int FLAG_WRITE		= (1 << 1);
 	static const int FLAG_BACKEND	= (1 << 2);
 	static const int FLAG_THREAD	= (1 << 3);
+	// slow commands (e.g. zrank, which scans a whole sorted set) run in
+	// their own pool, so that they cannot starve the regular readers
+	static const int FLAG_SLOW		= (1 << 4);
 
 	std::string name;
 	int flags;

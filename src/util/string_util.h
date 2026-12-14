@@ -359,6 +359,45 @@ uint64_t str_to_uint64(const char *p, int size){
 	return str_to_uint64(std::string(p, size));
 }
 
+/*
+ * str_to_int64() clears errno on success, which hides the ERANGE that
+ * strtoll() sets when the literal does not fit into an int64. These variants
+ * report the failure instead of silently returning a clamped value.
+ */
+static inline
+bool str_to_int64_checked(const std::string &str, int64_t *out){
+	const char *start = str.c_str();
+	char *end = NULL;
+	errno = 0;
+	long long v = strtoll(start, &end, 10);
+	if(errno == ERANGE){
+		return false;
+	}
+	if(end == start || *end != '\0' || (size_t)(end - start) != str.size()){
+		return false;
+	}
+	*out = (int64_t)v;
+	return true;
+}
+
+static inline
+bool str_to_int64_checked(const char *p, int size, int64_t *out){
+	return str_to_int64_checked(std::string(p, size), out);
+}
+
+/* a + b without signed overflow */
+static inline
+bool add_int64_checked(int64_t a, int64_t b, int64_t *out){
+	if(b > 0 && a > INT64_MAX - b){
+		return false;
+	}
+	if(b < 0 && a < INT64_MIN - b){
+		return false;
+	}
+	*out = a + b;
+	return true;
+}
+
 static inline
 double str_to_double(const char *p, int size){
 	return atof(std::string(p, size).c_str());

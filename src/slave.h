@@ -44,6 +44,7 @@ private:
 
 	volatile bool thread_quit;
 	pthread_t run_thread_tid;
+	bool thread_started;
 	static void* _run_thread(void *arg);
 		
 	int proc(const std::vector<Bytes> &req);
@@ -70,6 +71,9 @@ public:
 	void stop();
 		
 	void set_id(const std::string &id);
+	std::string id() const{
+		return id_;
+	}
 	std::string stats() const;
 };
 

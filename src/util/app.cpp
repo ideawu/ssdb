@@ -104,7 +104,9 @@ void Application::init(){
 		log_level_ = conf->get_str("logger.level");
 		strtolower(&log_level_);
 		if(log_level_.empty()){
-			log_level_ = "debug";
+			// "debug" serializes the full request and response of every
+			// single command, which costs a lot of CPU
+			log_level_ = "info";
 		}
 		int level = Logger::get_level(log_level_.c_str());
 		log_rotate_size = conf->get_int64("logger.rotate.size");

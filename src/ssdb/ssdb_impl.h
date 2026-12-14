@@ -31,6 +31,8 @@ private:
 	friend class SSDB;
 	leveldb::DB* ldb;
 	leveldb::Options options;
+	// fsync every write before reporting success
+	bool sync;
 	
 	SSDBImpl();
 public:
@@ -56,6 +58,8 @@ public:
 	virtual int raw_set(const Bytes &key, const Bytes &val);
 	virtual int raw_del(const Bytes &key);
 	virtual int raw_get(const Bytes &key, std::string *val);
+
+	virtual int apply_raw(const Bytes &key, const Bytes &val, char cmd, char log_type=BinlogType::SYNC);
 
 	/* key value */
 

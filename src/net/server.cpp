@@ -26,6 +26,9 @@ static DEF_PROC(del_deny_ip);
 #define STATUS_REPORT_TICKS    (300 * 1000/TICK_INTERVAL) // second
 static const int READER_THREADS = 10;
 static const int WRITER_THREADS = 1;  // 必须为1, 因为某些写操作依赖单线程
+// slow commands (zrank and friends) scan a whole sorted set, they get
+// their own pool so that they cannot block the regular readers
+static const int SLOW_THREADS = 2;
 
 volatile bool quit = false;
 volatile uint32_t g_ticks = 0;
@@ -47,13 +50,17 @@ void signal_handler(int sig){
 NetworkServer::NetworkServer(){
 	num_readers = READER_THREADS;
 	num_writers = WRITER_THREADS;
-	
+	num_slow = SLOW_THREADS;
+
 	tick_interval = TICK_INTERVAL;
 	status_report_ticks = STATUS_REPORT_TICKS;
 
 	//conf = NULL;
 	serv_link = NULL;
 	link_count = 0;
+	writer = NULL;
+	reader = NULL;
+	slow = NULL;
 
 	fdes = new Fdevents();
 	ip_filter = new IpFilter();
@@ -94,10 +101,18 @@ NetworkServer::~NetworkServer(){
 	delete fdes;
 	delete ip_filter;
 
-	writer->stop();
-	delete writer;
-	reader->stop();
-	delete reader;
+	if(writer){
+		writer->stop();
+		delete writer;
+	}
+	if(reader){
+		reader->stop();
+		delete reader;
+	}
+	if(slow){
+		slow->stop();
+		delete slow;
+	}
 }
 
 NetworkServer* NetworkServer::init(const char *conf_file, int num_readers, int num_writers){
@@ -237,6 +252,8 @@ void NetworkServer::serve(){
 	writer->start(num_writers);
 	reader = new ProcWorkerPool("reader");
 	reader->start(num_readers);
+	slow = new ProcWorkerPool("slow");
+	slow->start(num_slow);
 
 	ready_list_t ready_list;
 	ready_list_t ready_list_2;
@@ -246,6 +263,7 @@ void NetworkServer::serve(){
 	fdes->set(serv_link->fd(), FDEVENT_IN, 0, serv_link);
 	fdes->set(this->reader->fd(), FDEVENT_IN, 0, this->reader);
 	fdes->set(this->writer->fd(), FDEVENT_IN, 0, this->writer);
+	fdes->set(this->slow->fd(), FDEVENT_IN, 0, this->slow);
 	
 	uint32_t last_ticks = g_ticks;
 	
@@ -286,7 +304,8 @@ void NetworkServer::serve(){
 				}else{
 					log_debug("accept return NULL");
 				}
-			}else if(fde->data.ptr == this->reader || fde->data.ptr == this->writer){
+			}else if(fde->data.ptr == this->reader || fde->data.ptr == this->writer
+					|| fde->data.ptr == this->slow){
 				ProcWorkerPool *worker = (ProcWorkerPool *)fde->data.ptr;
 				ProcJob *job = NULL;
 				if(worker->pop(&job) == 0){
@@ -501,6 +520,8 @@ int NetworkServer::proc(ProcJob *job){
 		if(job->cmd->flags & Command::FLAG_THREAD){
 			if(job->cmd->flags & Command::FLAG_WRITE){
 				writer->push(job);
+			}else if(job->cmd->flags & Command::FLAG_SLOW){
+				slow->push(job);
 			}else{
 				reader->push(job);
 			}

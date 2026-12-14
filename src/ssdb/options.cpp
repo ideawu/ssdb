@@ -25,7 +25,16 @@ void Options::load(const Config &conf){
 	compaction_speed = conf.get_num("leveldb.compaction_speed");
 	compression = conf.get_str("leveldb.compression");
 	std::string binlog = conf.get_str("replication.binlog");
-	binlog_capacity = (size_t)conf.get_num("replication.binlog.capacity");
+	// "replication.binlog_capacity" is the flat form and does not collide
+	// with the "replication.binlog" flag; the nested form is still accepted.
+	binlog_capacity = (size_t)conf.get_num("replication.binlog_capacity");
+	if(binlog_capacity == 0){
+		binlog_capacity = (size_t)conf.get_num("replication.binlog.capacity");
+	}
+
+	std::string sync = conf.get_str("leveldb.sync");
+	strtolower(&sync);
+	this->sync = (sync == "yes" || sync == "true" || sync == "1");
 
 	strtolower(&compression);
 	if(compression != "no"){

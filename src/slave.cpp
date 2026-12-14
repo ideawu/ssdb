@@ -40,9 +40,7 @@ Slave::Slave(SSDB *ssdb, SSDB *meta, const char *ip, int port, bool is_mirror){
 
 Slave::~Slave(){
 	log_debug("stopping slave thread...");
-	if(!thread_quit){
-		stop();
-	}
+	stop();
 	if(link){
 		delete link;
 	}
@@ -95,19 +93,26 @@ void Slave::start(){
 		last_seq, hexmem(last_key.data(), last_key.size()).c_str());
 
 	thread_quit = false;
+	thread_started = false;
 	int err = pthread_create(&run_thread_tid, NULL, &Slave::_run_thread, this);
 	if(err != 0){
 		log_error("can't create thread: %s", strerror(err));
+	}else{
+		thread_started = true;
 	}
 }
 
 void Slave::stop(){
+	if(!thread_started){
+		return;
+	}
 	thread_quit = true;
 	void *tret;
 	int err = pthread_join(run_thread_tid, &tret);
     if(err != 0){
 		log_error("can't join thread: %s", strerror(err));
 	}
+	thread_started = false;
 }
 
 void Slave::set_id(const std::string &id){
@@ -281,7 +286,9 @@ void* Slave::_run_thread(void *arg){
 
 err:
 	log_fatal("Slave thread exit unexpectedly");
-	exit(0);
+	// exit with a failure status so that a supervisor can tell the
+	// difference between a clean shutdown and a broken replication link
+	exit(1);
 	return (void *)NULL;;
 }
 
@@ -508,6 +515,22 @@ int Slave::proc_sync(const Binlog &log, const std::vector<Bytes> &req){
 					ret = ssdb->qpop_front(name, &tmp, log_type);
 				}
 				if(ret == -1){
+					return -1;
+				}
+			}
+			break;
+		case BinlogCommand::HSIZE:
+		case BinlogCommand::ZSIZE:
+		case BinlogCommand::QSIZE:
+			{
+				// a repaired size counter; an empty value means the counter
+				// was removed
+				Bytes val;
+				if(req.size() >= 2){
+					val = req[1];
+				}
+				log_trace("%s fix", hexmem(log.key().data(), log.key().size()).c_str());
+				if(ssdb->apply_raw(log.key(), val, log.cmd(), log_type) == -1){
 					return -1;
 				}
 			}

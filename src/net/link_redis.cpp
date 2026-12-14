@@ -33,6 +33,9 @@ enum STRATEGY{
 	STRATEGY_NULL
 };
 
+// upper bound for the number of arguments in a single redis request
+static const int MAX_REDIS_ARGS = 1024 * 1024;
+
 static bool inited = false;
 static std::map<std::string, RedisRequestDesc> cmd_table;
 
@@ -280,15 +283,16 @@ int RedisLink::convert_req(){
 			}
 			recv_string.push_back(smax);
 		}
-		if(offset.empty()){
-			recv_string.push_back("0");
-		}else{
-			recv_string.push_back(offset);
-		}
+		// the native zscan takes the limit before the offset
 		if(count.empty()){
 			recv_string.push_back("2000000000");
 		}else{
 			recv_string.push_back(count);
+		}
+		if(offset.empty()){
+			recv_string.push_back("0");
+		}else{
+			recv_string.push_back(offset);
 		}
 
 		recv_string.push_back(withscores);
@@ -515,12 +519,18 @@ int RedisLink::parse_req(Buffer *input){
 		parsed ++;
 	}
 	//dump(ptr, size);
-	
+
+	if(size == 0){
+		// nothing but line breaks: wait for more data
+		recv_bytes.clear();
+		return 0;
+	}
+
 	if(ptr[0] != '*'){
 		return -1;
 	}
 
-	int num_args = 0;	
+	int num_args = 0;
 	while(size > 0){
 		char *lf = (char *)memchr(ptr, '\n', size);
 		if(lf == NULL){
@@ -529,11 +539,16 @@ int RedisLink::parse_req(Buffer *input){
 		lf += 1;
 		size -= (lf - ptr);
 		parsed += (lf - ptr);
-		
-		int len = (int)strtol(ptr + 1, NULL, 10); // ptr + 1: skip '$' or '*'
-		if(errno == EINVAL){
+
+		// parse the length header; strtol() does not set errno on every
+		// error and a stale errno would make valid requests fail
+		char *endptr = NULL;
+		errno = 0;
+		long lval = strtol(ptr + 1, &endptr, 10); // ptr + 1: skip '$' or '*'
+		if(errno == ERANGE || endptr == ptr + 1){
 			return -1;
 		}
+		int len = (int)lval;
 		ptr = lf;
 		if(len < 0){
 			return -1;
@@ -542,19 +557,28 @@ int RedisLink::parse_req(Buffer *input){
 			if(len <= 0){
 				return -1;
 			}
+			if(len > MAX_REDIS_ARGS){
+				// the client announced an unreasonable number of arguments
+				return -1;
+			}
 			num_args = len;
 			continue;
 		}
-		
+
 		if(len > size - 1){
 			break;
 		}
-		
+
 		recv_bytes.push_back(Bytes(ptr, len));
-		
+
 		ptr += len + 1;
 		size -= len + 1;
 		parsed += len + 1;
+		if(parsed > Link::MAX_PACKET_SIZE){
+			// the request is larger than a single packet may hold
+			recv_bytes.clear();
+			return -1;
+		}
 		// compatiabl with both CRLF and LF
 		if(size > 0 && *ptr == '\n'){
 			ptr += 1;
