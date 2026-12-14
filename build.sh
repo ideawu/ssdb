@@ -71,7 +71,23 @@ cd $SNAPPY_PATH
 if [ ! -f Makefile ]; then
 	echo ""
 	echo "##### building snappy... #####"
+	# The sanity check of autoconf compares the timestamps of the distributed
+	# files with a file it creates on the fly. Right after a fresh checkout
+	# that comparison can fail ("newly created file is older than distributed
+	# files"), so the timestamps are normalized first and configure is
+	# retried once if it still complains.
+	find . -exec touch {} +
 	./configure $SNAPPY_HOST
+	if [ $? -ne 0 ]; then
+		echo "configure failed, retrying after touching the files"
+		find . -exec touch {} +
+		sleep 1
+		./configure $SNAPPY_HOST
+		if [ $? -ne 0 ]; then
+			echo "ERROR! failed to configure snappy" >&2
+			exit 1
+		fi
+	fi
 	# snappy does not compile on some linux distributions out of the box
 	find . | xargs touch
 	make
